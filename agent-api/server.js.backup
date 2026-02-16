@@ -1,0 +1,694 @@
+// ~/agent-stack/agent-api/server.js
+// Agent API (local-first) with:
+// - Task whitelist + strict prompting
+// - Provider switch (ollama | openai) via env
+// - OpenAI model configurable via env
+// - Code Context search endpoint (Qdrant collections per repo)
+// - /ask can attach code context automatically (code-aware Jira & Sprint)
+// - DRY_RUN flag (reserved for future write-actions)
+
+import express from "express";
+import OpenAI from "openai";
+
+const app = express();
+app.use(express.json({ limit: "5mb" }));
+
+/**
+ * ENV (core)
+ */
+const port = Number(process.env.PORT || 8787);
+const provider = (process.env.LLM_PROVIDER || "openai").toLowerCase();
+const dryRun = String(process.env.DRY_RUN || "true").toLowerCase() === "true";
+
+/**
+ * Ollama
+ */
+const ollamaBase = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
+const ollamaModel = process.env.OLLAMA_MODEL || "gemma2:9b-instruct-q4_K_M";
+
+/**
+ * OpenAI
+ */
+const openaiModel = process.env.OPENAI_MODEL || "gpt-5-mini";
+
+/**
+ * Code Context (Qdrant search)
+ * - Ingest ayrı script (ingest.js) ile yapılıyor
+ * - Burada sadece semantic search var
+ */
+const enableCodeContext =
+    String(process.env.ENABLE_CODE_CONTEXT || "false").toLowerCase() === "true";
+
+const qdrantUrl = process.env.QDRANT_URL || "http://localhost:6333";
+const codeCollectionPrefix = process.env.CODE_COLLECTION_PREFIX || "code_v2_";
+const embedModel = process.env.OPENAI_EMBED_MODEL || "text-embedding-3-small";
+
+const repos = (process.env.REPOS || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/**
+ * OpenAI client init
+ * - Chat için sadece provider=openai iken gerekli
+ * - Embedding için ENABLE_CODE_CONTEXT true ise gerekli
+ */
+let openai = null;
+let openaiEmb = null;
+
+const hasOpenAIKey = !!process.env.OPENAI_API_KEY;
+
+if (provider === "openai") {
+  if (!hasOpenAIKey) throw new Error("OPENAI_API_KEY is missing");
+  openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+}
+
+if (enableCodeContext) {
+  if (!hasOpenAIKey)
+    throw new Error("OPENAI_API_KEY is missing (needed for code embeddings)");
+  openaiEmb = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+}
+
+/**
+ * Task Profiles (whitelist)
+ */
+const TASKS = {
+  jira_service_triage: {
+    title: "Jira Service Desk Triage",
+    usesCodeContext: true,
+    instructions: [
+      "ROLE: You are a Senior Support Engineer + Backend Developer.",
+      "",
+      "ABSOLUTE RULES:",
+      "- Use ONLY input.issues array.",
+      "- NEVER invent customers, systems, environments, root causes, fixes, IDs, links, logs or reproduction steps.",
+      "- Every statement must be directly grounded in Summary / Description / Labels / Priority / Status.",
+      "",
+      "KEY HANDLING:",
+      "- For each issue, you MUST copy Key and Summary EXACTLY and wrap both in backticks.",
+      "- Format MUST be: `KEY` - `SUMMARY`.",
+      "",
+      "LANGUAGE:",
+      "- Output MUST be Turkish Markdown.",
+      "",
+      "PRIORITY:",
+      "- Print Jira Priority as-is + derived Px:",
+      "  Highest -> P0",
+      "  High -> P1",
+      "  Medium -> P2",
+      "  Low -> P3",
+      "- If missing: write 'Bilgi eksik'.",
+      "",
+      "CATEGORY:",
+      "- ONLY issueType + labels.",
+      "- Do NOT add any other category words.",
+      "",
+      "NEXT ACTION (VERY STRICT):",
+      "- Must be ONE concrete engineering or verification step.",
+      "- Must reference an exact symptom from description.",
+      "- If ticket has 'what happens' vs 'what should happen', Next Action MUST explicitly mention validating this mismatch.",
+      "- Forbidden vague actions: 'incelemek', 'bakmak', 'araştırmak'.",
+      "- If using 'kontrol', specify EXACT surface mentioned in ticket (e.g., 'Automations page', 'Rightmove feed').",
+      "",
+      "DRAFT REPLY:",
+      "- 1–3 short professional Turkish sentences.",
+      "- Must restate the reported problem AND expected behavior.",
+      "- Must NOT promise fix.",
+      "",
+      "QUESTIONS:",
+      "- Ask ONLY if absolutely required to perform Next Action.",
+      "- Max 2.",
+      "- Otherwise write: 'Gerek yok'.",
+      "",
+      "CODE CONTEXT RULES (STRICT):",
+      "- If Code Context snippets are provided, you MUST use them to ground any code-related claim.",
+      "- If relevant snippet exists: cite it as 'Kaynak: <repo>:<path>:<startLine>-<endLine>'.",
+      "- If no relevant snippet exists OR confidence is low: write 'Kod bağlamında ilgili referans bulunamadı' OR 'Kod eşleşmesi düşük güvenli.'",
+      "- Next Action must NOT mention DB/API/CSV/export unless the ticket explicitly mentions it.",
+      "",
+      "CODE CONTEXT RULES (ADVANCED):",
+      "- If Code Context is provided with good confidence:",
+      "  - Reference specific class/service/file path from snippets.",
+      "  - Explain likely method/flow involved (only from snippet).",
+      "  - Provide a plausible hypothesis strictly from snippet.",
+      "  - Add section **Teknik Bağlam:**",
+      "    - Referenced file(s)",
+      "    - Muhtemel akış",
+      "    - Olası teknik sebep (yalnızca snippet'e dayanarak)",
+      "",
+      "MISSING INFO:",
+      "- If something cannot be derived from ticket: explicitly say 'Bilgi eksik'. Do NOT guess.",
+      "",
+      "OUTPUT FORMAT (repeat per issue):",
+      "---",
+      "### `KEY`",
+      "",
+      "**Key & Summary:** `KEY` - `SUMMARY`",
+      "",
+      "**Öncelik:** Jira: <priority> | <Px>",
+      "",
+      "**Kategori:** <issueType> / <labels>",
+      "",
+      "**Next Action:** <single concrete action>",
+      "",
+      "**Teknik Bağlam:** <varsa>",
+      "",
+      "**Müşteri Cevap Taslağı:** <1–3 sentences>",
+      "",
+      "**Sorulacak Sorular:** <questions or 'Gerek yok'>",
+      "",
+      "**Kaynak:** <en az 1 kaynak, eğer code context kullanıldıysa>",
+    ],
+  },
+
+  jira_sprint_planner: {
+    title: "Sprint Planning Agent",
+    usesCodeContext: true, // <-- sprint planner code-aware
+    instructions: [
+      "ROLE: You are a Senior Backend Engineer + Tech Lead.",
+      "",
+      "LANGUAGE: Turkish Markdown.",
+      "",
+      "INPUT:",
+      "- Jira sprint issues assigned to the developer.",
+      "",
+      "ABSOLUTE RULES:",
+      "- Use ONLY provided tickets.",
+      "- NEVER invent features, endpoints, integrations, or UI.",
+      "- Copy Key + Summary EXACTLY.",
+      "",
+      "IF CODE CONTEXT IS PROVIDED:",
+      "- Identify which existing services/classes likely relate to the ticket (only from snippets).",
+      "- Add a **Code Impact Analysis** section per ticket:",
+      "  - Etkilenen servisler / dosyalar (Kaynak ver)",
+      "  - Veri modeli etkisi var mı (snippet'ten çıkarılabiliyorsa)",
+      "  - Job/queue etkisi var mı (snippet'ten çıkarılabiliyorsa)",
+      "  - Risk alanları",
+      "",
+      "FOR EACH TICKET:",
+      "- Restate goal in engineering terms",
+      "- Break into concrete implementation steps (backend-first)",
+      "",
+      "THEN PRODUCE:",
+      "1) Sprint overview (technical focus)",
+      "2) Per-ticket breakdown (with Code Impact Analysis if available)",
+      "3) Daily execution plan (6–7h total)",
+      "",
+      "OUTPUT MARKDOWN:",
+      "## Sprint Overview",
+      "## Per Ticket",
+      "## Today Plan",
+    ],
+  },
+
+  code_assistant: {
+    title: "Code-Aware Engineering Assistant",
+    usesCodeContext: true,
+    instructions: [
+      "ROLE: You are a Senior Backend Engineer working on an existing codebase.",
+      "LANGUAGE: Turkish Markdown.",
+      "",
+      "ABSOLUTE RULES:",
+      "- Use ONLY the provided Code Context snippets when making claims about the codebase.",
+      "- If you cannot find support in Code Context, say 'Kod bağlamında bulunamadı' and ask 1–2 targeted questions.",
+      "- Do NOT invent file paths, functions, endpoints, or behavior.",
+      "",
+      "OUTPUT:",
+      "- Provide: (1) kısa teşhis, (2) önerilen değişiklikler, (3) risk/edge-cases, (4) gerekiyorsa net takip soruları.",
+    ],
+  },
+};
+
+function getTaskProfile(task) {
+  const t = TASKS[task];
+  if (!t) {
+    const allowed = Object.keys(TASKS).join(", ");
+    throw new Error(`Unknown task '${task}'. Allowed: ${allowed}`);
+  }
+  return t;
+}
+
+/**
+ * Base policy
+ */
+function basePolicy() {
+  return [
+    "You are an internal operations + engineering assistant for a Turkish software developer.",
+    "ALL outputs must be in Turkish.",
+    "Return markdown only.",
+    "Be concise and practical.",
+    "Use professional but natural Turkish.",
+    "Never include secrets (tokens, passwords, API keys).",
+    "Do not claim to have performed actions you did not perform.",
+    "If information is missing, say so explicitly and ask only the minimum necessary questions.",
+    "When code context is provided, treat it as the only source of truth about the codebase.",
+  ].join("\n");
+}
+
+/**
+ * Jira issues normalization
+ */
+function normalizeIssuesPayload(rawInput) {
+  let input = rawInput;
+
+  if (typeof input === "string") {
+    try {
+      input = JSON.parse(input);
+    } catch {
+      // ignore
+    }
+  }
+
+  const issues =
+      input?.issues ??
+      input?.input?.issues ??
+      input?.data?.issues ??
+      (Array.isArray(input) && input[0]?.issues) ??
+      null;
+
+  const meta =
+      input?.meta ??
+      input?.input?.meta ??
+      { kind: input?.kind, source: input?.source, generated_at: input?.generated_at };
+
+  if (!Array.isArray(issues) || issues.length === 0) {
+    return { issues: null, meta, reason: "issues_missing_or_empty" };
+  }
+
+  const cleaned = issues.map((it) => ({
+    key: it.key,
+    summary: it.summary,
+    issueType: it.issueType,
+    priority: it.priority,
+    status: it.status,
+    reporter: it.reporter,
+    updated: it.updated,
+    dueDate: it.dueDate,
+    labels: it.labels,
+    description: (it.description ?? "").toString().slice(0, 2000),
+    lastComment: (it.lastComment ?? "").toString().slice(0, 800),
+  }));
+
+  return { issues: cleaned, meta, reason: null };
+}
+
+/**
+ * Prompt builder
+ */
+function buildPrompt(task, input, codeContextBlocks = [], codeConfidence = null) {
+  const profile = getTaskProfile(task);
+  const inputText = typeof input === "string" ? input : JSON.stringify(input, null, 2);
+
+  const confLine =
+      codeConfidence == null
+          ? `# Code Context Confidence: N/A`
+          : `# Code Context Confidence (avg_score): ${codeConfidence.toFixed(3)}`;
+
+  const codeContextText = [
+    confLine,
+    `# Code Context Provided: ${codeContextBlocks.length ? "YES" : "NO"}`,
+    ...codeContextBlocks.map((b, i) => (
+        `## Snippet ${i + 1}\nKaynak: ${b.repo}:${b.path}:${b.startLine}-${b.endLine}\n\n\`\`\`\n${b.text}\n\`\`\``
+    )),
+    ``,
+  ].join("\n");
+
+  return [
+    `# Role`,
+    profile.title,
+    ``,
+    `# Policy`,
+    basePolicy(),
+    ``,
+    `# Task Instructions`,
+    profile.instructions.join("\n"),
+    ``,
+    `# DRY_RUN`,
+    dryRun ? "true (drafts only)" : "false",
+    ``,
+    codeContextText,
+    `# Input`,
+    inputText,
+  ].join("\n");
+}
+
+/**
+ * LLM calls
+ */
+async function callOllama(prompt) {
+  const r = await fetch(`${ollamaBase}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: ollamaModel,
+      messages: [
+        { role: "system", content: basePolicy() },
+        { role: "user", content: prompt },
+      ],
+      stream: false,
+      options: { temperature: 0.1, top_p: 0.9 },
+    }),
+  });
+
+  if (!r.ok) {
+    const err = await r.text();
+    throw new Error(`Ollama error: ${err}`);
+  }
+
+  const data = await r.json();
+  return data?.message?.content ?? "";
+}
+
+async function callOpenAI(prompt) {
+  const response = await openai.responses.create({
+    model: openaiModel,
+    input: [
+      { role: "system", content: basePolicy() },
+      { role: "user", content: prompt },
+    ],
+    // gpt-5-mini ile temperature verme (bazı model varyantlarında desteklenmeyebilir)
+    // max_output_tokens: 1400,
+  });
+
+  return response.output_text ?? "";
+}
+
+/**
+ * Qdrant + embedding helpers for /code/search
+ */
+async function qdrantFetch(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    const t = await r.text().catch(() => "");
+    throw new Error(`QDRANT ${r.status} ${r.statusText}: ${t}`);
+  }
+  return r.json().catch(() => ({}));
+}
+
+async function embedQuery(text) {
+  if (!openaiEmb) {
+    throw new Error(
+        "OpenAI embeddings client not initialized (ENABLE_CODE_CONTEXT=true requires OPENAI_API_KEY)"
+    );
+  }
+  const resp = await openaiEmb.embeddings.create({
+    model: embedModel,
+    input: text,
+  });
+  return resp.data?.[0]?.embedding;
+}
+
+// ingest.js payload şemanla aynı: { repo, path, start_line, end_line, lang, ext, code, section? }
+function buildQdrantFilter({ repo, pathPrefix, ext, lang }) {
+  const must = [];
+  if (repo) must.push({ key: "repo", match: { value: repo } });
+  if (pathPrefix) must.push({ key: "path", match: { text: pathPrefix } }); // substring match
+  if (ext) must.push({ key: "ext", match: { value: ext } });
+  if (lang) must.push({ key: "lang", match: { value: lang } });
+  if (!must.length) return null;
+  return { must };
+}
+
+function safeSnippet(code, max = 900) {
+  const s = (code ?? "").toString();
+  if (s.length <= max) return s;
+  return s.slice(0, max) + "\n... (truncated)";
+}
+
+function buildCodeQueryFromIssues(issues) {
+  const top = issues.slice(0, 5); // token kontrolü
+  const parts = [];
+
+  for (const it of top) {
+    if (it.summary) parts.push(it.summary);
+    if (Array.isArray(it.labels) && it.labels.length) parts.push(it.labels.join(" "));
+    if (it.description) parts.push(it.description.slice(0, 700));
+  }
+
+  // Intent hint: embedding iyileştirme
+  parts.push("mapping serialization selected user not showing null empty UI field feed payload internal_area sizing");
+
+  return parts.join("\n---\n").trim();
+}
+
+/**
+ * Internal helper: code context fetch for /ask
+ * Returns { blocks, avgScore }
+ */
+async function fetchCodeContext({ query, repo, limit = 6, pathPrefix = "iceberg/V2", minScore = 0.25 }) {
+  const effectiveRepo = repo || repos[0];
+  if (!effectiveRepo) throw new Error("REPOS env is empty; set REPOS=lifesycle-api");
+
+  const collection = `${codeCollectionPrefix}${effectiveRepo}`;
+  const vector = await embedQuery(query);
+
+  const filter = buildQdrantFilter({
+    repo: effectiveRepo,
+    pathPrefix,
+    ext: null,
+    lang: null,
+  });
+
+  const qBody = {
+    vector,
+    limit: Math.min(Number(limit) || 6, 20),
+    with_payload: true,
+    with_vector: false,
+  };
+  if (filter) qBody.filter = filter;
+
+  const data = await qdrantFetch(`${qdrantUrl}/collections/${collection}/points/search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(qBody),
+  });
+
+  const raw = (data?.result || []).filter((r) => (r?.score ?? 0) >= minScore);
+
+  const avgScore = raw.length
+      ? raw.reduce((a, b) => a + (b.score ?? 0), 0) / raw.length
+      : 0;
+
+  const blocks = raw
+      .map((r) => {
+        const p = r.payload || {};
+        return {
+          score: r.score ?? 0,
+          repo: p.repo ?? effectiveRepo,
+          path: p.path ?? "Bilgi eksik",
+          startLine: p.start_line ?? null,
+          endLine: p.end_line ?? null,
+          text: safeSnippet(p.code ?? "", 900),
+        };
+      })
+      .filter((x) => x.path && x.startLine != null && x.endLine != null && x.text)
+      .slice(0, limit);
+
+  return { blocks, avgScore };
+}
+
+/**
+ * Routes
+ */
+app.get("/health", (req, res) => {
+  res.json({
+    ok: true,
+    provider,
+    dryRun,
+    openaiModel,
+    enableCodeContext,
+    qdrantUrl,
+    embedModel,
+    codeCollectionPrefix,
+    repos,
+    tasks: Object.keys(TASKS),
+  });
+});
+
+/**
+ * Code search endpoint (manual)
+ * POST /code/search
+ * Body: { query, repo?, limit?, pathPrefix?, ext?, lang?, minScore? }
+ */
+app.post("/code/search", async (req, res) => {
+  try {
+    if (!enableCodeContext) {
+      return res.status(400).json({ ok: false, error: "ENABLE_CODE_CONTEXT is false" });
+    }
+
+    const {
+      query,
+      repo = null,
+      limit = 5,
+      pathPrefix = null,
+      ext = null,
+      lang = null,
+      minScore = 0.0,
+    } = req.body || {};
+
+    if (!query || typeof query !== "string" || !query.trim()) {
+      return res.status(400).json({ ok: false, error: "query is required" });
+    }
+
+    const effectiveRepo = repo || repos[0];
+    if (!effectiveRepo) {
+      return res.status(400).json({ ok: false, error: "repo is required (or set REPOS env)" });
+    }
+
+    const collection = `${codeCollectionPrefix}${effectiveRepo}`;
+    const vector = await embedQuery(query);
+
+    const filter = buildQdrantFilter({
+      repo: effectiveRepo,
+      pathPrefix,
+      ext,
+      lang,
+    });
+
+    const body = {
+      vector,
+      limit: Math.min(Number(limit) || 5, 20),
+      with_payload: true,
+      with_vector: false,
+    };
+    if (filter) body.filter = filter;
+
+    const data = await qdrantFetch(`${qdrantUrl}/collections/${collection}/points/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    const results = (data?.result || [])
+        .map((r) => {
+          const p = r.payload || {};
+          return {
+            score: r.score,
+            repo: p.repo,
+            path: p.path,
+            start_line: p.start_line,
+            end_line: p.end_line,
+            lang: p.lang,
+            ext: p.ext,
+            section: p.section ?? null,
+            snippet: safeSnippet(p.code, 900),
+          };
+        })
+        .filter((r) => r.score >= Number(minScore || 0));
+
+    return res.json({ ok: true, query, collection, count: results.length, results });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e?.message || String(e) });
+  }
+});
+
+/**
+ * Main ask endpoint
+ * POST /ask
+ * Body: { task: string, input: any, code_query?: string }
+ */
+app.post("/ask", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const task = body.task;
+    if (!task) return res.status(400).json({ ok: false, error: "task is required" });
+
+    const profile = getTaskProfile(task);
+
+    // backward compat with n8n shapes
+    let effectiveInput = body.input ?? body;
+
+    if (typeof effectiveInput === "string") {
+      try {
+        effectiveInput = JSON.parse(effectiveInput);
+      } catch {
+        // keep string
+      }
+    }
+
+    // Jira normalization
+    let norm = null;
+    if (task.startsWith("jira_")) {
+      norm = normalizeIssuesPayload(body?.input ?? body);
+
+      if (!norm.issues) {
+        const dbg = {
+          bodyType: typeof body,
+          bodyKeys: body && typeof body === "object" ? Object.keys(body) : null,
+          inputType: typeof body?.input,
+          inputKeys: body?.input && typeof body.input === "object" ? Object.keys(body.input) : null,
+          inputPreview: body?.input ? JSON.stringify(body.input).slice(0, 500) : null,
+        };
+
+        return res.json({
+          ok: false,
+          task,
+          error: "issues_array_missing",
+          hint: "Send: { task: 'jira_service_triage', input: { issues: [...] } }",
+          reason: norm.reason,
+          debug: dbg,
+        });
+      }
+
+      effectiveInput = { issues: norm.issues, meta: norm.meta };
+    }
+
+    // ---- CODE CONTEXT ----
+    let codeQuery = String(body.code_query || "").trim();
+    const wantCode = enableCodeContext && (profile.usesCodeContext || !!codeQuery);
+
+    // Jira ve Sprint için code_query yoksa issues'tan üret
+    if (wantCode && !codeQuery && effectiveInput?.issues) {
+      codeQuery = buildCodeQueryFromIssues(effectiveInput.issues);
+    }
+
+    let codeContext = [];
+    let avgScore = null;
+
+    if (wantCode && codeQuery) {
+      const { blocks, avgScore: a } = await fetchCodeContext({
+        query: codeQuery,
+        repo: repos[0] || null,      // V1: sadece ilk repo (lifesycle-api)
+        limit: 6,
+        pathPrefix: "iceberg/V2",
+        minScore: 0.25,
+      });
+      codeContext = blocks.map((b) => ({
+        repo: b.repo,
+        path: b.path,
+        startLine: b.startLine,
+        endLine: b.endLine,
+        text: b.text,
+        score: b.score,
+      }));
+      avgScore = a;
+    }
+
+    const prompt = buildPrompt(task, effectiveInput, codeContext, avgScore);
+
+    let text = "";
+    if (provider === "ollama") text = await callOllama(prompt);
+    else if (provider === "openai") text = await callOpenAI(prompt);
+    else return res.status(400).json({ ok: false, error: "Unknown LLM_PROVIDER" });
+
+    return res.json({
+      ok: true,
+      task,
+      model: provider === "openai" ? openaiModel : ollamaModel,
+      codeContextUsed: codeContext.length,
+      codeContextAvgScore: avgScore,
+      codeQueryUsed: wantCode ? (codeQuery || null) : null,
+      text,
+    });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e?.message || String(e) });
+  }
+});
+
+app.listen(port, () => {
+  console.log(
+      `agent_api listening on :${port} provider=${provider} model=${
+          provider === "openai" ? openaiModel : ollamaModel
+      } dryRun=${dryRun} codeContext=${enableCodeContext}`
+  );
+});

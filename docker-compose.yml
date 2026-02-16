@@ -1,0 +1,82 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: agent_postgres
+    environment:
+      POSTGRES_USER: n8n
+      POSTGRES_PASSWORD: SgnJr8KUaRwdhiFD
+      POSTGRES_DB: n8n
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: agent_n8n
+    depends_on:
+      - postgres
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      NODE_ENV: production
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_BASIC_AUTH_ACTIVE: "true"
+      N8N_BASIC_AUTH_USER: admin
+      N8N_BASIC_AUTH_PASSWORD: YfLNhNtHrSHq1wGq
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: SgnJr8KUaRwdhiFD
+      GENERIC_TIMEZONE: Europe/Istanbul
+      TZ: Europe/Istanbul
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: agent_qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  agent_api:
+    build:
+      context: ./agent-api
+    container_name: agent_api
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: 8787
+
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:9b-instruct-q4_K_M}
+
+      WORKSPACE_MOUNT: /workspace
+      WORKSPACE_DIR: ${WORKSPACE_DIR}
+      REPOS: ${REPOS}
+      OPENAI_EMBED_MODEL: ${OPENAI_EMBED_MODEL:-text-embedding-3-small}
+      CODE_COLLECTION_PREFIX: ${CODE_COLLECTION_PREFIX:-code_v2_}
+      QDRANT_URL: http://qdrant:6333
+    volumes:
+      - ${WORKSPACE_DIR}:/workspace:ro
+    depends_on:
+      - qdrant
+    restart: unless-stopped
+    env_file:
+      - .env
+
+volumes:
+  postgres_data:
+  n8n_data:
+  qdrant_data:
