@@ -5,13 +5,19 @@
   </component>
   <component name="ChangeListManager">
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> 89a116d (fix)
     <list default="true" id="80b03e4f-0550-4e26-bc11-4e132636e56e" name="Changes" comment="">
       <change beforePath="$PROJECT_DIR$/n8n/workflows/Jira Service Desk Daily Triage.json" beforeDir="false" afterPath="$PROJECT_DIR$/n8n/workflows/Jira Service Desk Daily Triage.json" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/n8n/workflows/Sprint Manager.json" beforeDir="false" afterPath="$PROJECT_DIR$/n8n/workflows/Sprint Manager.json" afterDir="false" />
     </list>
+<<<<<<< HEAD
 =======
     <list default="true" id="80b03e4f-0550-4e26-bc11-4e132636e56e" name="Changes" comment="" />
 >>>>>>> fd67dc1 (git rebase)
+=======
+>>>>>>> 89a116d (fix)
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -89,10 +95,14 @@
       <updated>1771252007847</updated>
       <workItem from="1771252008882" duration="12839000" />
 <<<<<<< HEAD
+<<<<<<< HEAD
       <workItem from="1771322068153" duration="3113000" />
 =======
       <workItem from="1771322068153" duration="1632000" />
 >>>>>>> fd67dc1 (git rebase)
+=======
+      <workItem from="1771322068153" duration="1955000" />
+>>>>>>> 89a116d (fix)
     </task>
     <servers />
   </component>
