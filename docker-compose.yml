@@ -36,6 +36,7 @@ services:
       TZ: Europe/Istanbul
     volumes:
       - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/import/workflows:ro
     restart: unless-stopped
 
   qdrant:
@@ -75,6 +76,27 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+
+  n8n_importer:
+    image: n8nio/n8n:latest
+    container_name: agent_n8n_importer
+    depends_on:
+      - n8n
+    environment:
+      N8N_BASE_URL: http://n8n:5678
+      WORKFLOW_DIR: /import/workflows
+      WORKFLOW_TAG: agent-stack
+      WORKFLOW_NAME_PREFIX: "[agent-stack]"
+
+      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER}
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD}
+
+    volumes:
+      - ./n8n/workflows:/import/workflows:ro
+      - ./n8n/importer/import.mjs:/import/import.mjs:ro
+
+    entrypoint: [ "node", "/import/import.mjs" ]
+    restart: "no"
 
 volumes:
   postgres_data:

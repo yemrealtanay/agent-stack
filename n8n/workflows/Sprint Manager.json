@@ -1,0 +1,236 @@
+{
+  "name": "Sprint Manager",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1,
+                5
+              ],
+              "triggerAtHour": 9,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "facf272b-28c2-43e1-a2f2-e7f2b48356fe",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "returnAll": true,
+        "options": {
+          "jql": "project = SP AND assignee = currentUser() AND sprint in openSprints() AND statusCategory != Done ORDER BY priority DESC, updated DESC"
+        }
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        208,
+        0
+      ],
+      "id": "f18c4883-7940-4f31-a046-4a88640b4292",
+      "name": "Get many issues",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "MaEPttWd7FpK9vu5",
+          "name": "Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst issues = items.map(item => {\n  const j = item.json || {};\n  const f = j.fields || {};\n\n  return {\n    key: j.key,\n    summary: f.summary ?? null,\n    description: f.description ?? null,\n    issueType: f.issuetype?.name ?? null,\n    priority: f.priority?.name ?? null,\n    status: f.status?.name ?? null,\n    reporter: f.reporter?.displayName ?? null,\n    updated: f.updated ?? null,\n    dueDate: f.duedate ?? null,\n    labels: f.labels ?? [],\n  };\n});\n\nreturn [{ json: { issues } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        416,
+        0
+      ],
+      "id": "1ec53f28-3965-4f06-b5f6-0c43c9207885",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "AGENT_API_URL",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "task",
+              "value": "jira_sprint_planner"
+            },
+            {
+              "name": "input",
+              "value": "={{ {\n  issues: $json.issues,\n  meta: {\n    kind: \"sprint\",\n    generated_at: $now\n  }\n} }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        640,
+        0
+      ],
+      "id": "48e22967-0893-4fe4-a227-394ad7743376",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\n\n// Agent cevabı: { body: { ok, task, text } }\nconst text = res.body?.text ?? \"Agent çıktısı boş geldi.\";\n\nreturn [\n  {\n    json: {\n      slack: {\n        text: text\n      }\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        848,
+        0
+      ],
+      "id": "122488c6-c467-4eee-a0d2-196d9074ce20",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "SLACK_WEBHOOK_URL",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "Sprint Planning"
+            },
+            {
+              "name": "blocks",
+              "value": "={{$json.slack.blocks}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1264,
+        0
+      ],
+      "id": "9fa12aeb-fe80-4807-b3d1-48ea80e48269",
+      "name": "HTTP Request1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = $json.slack?.text || \"\";\n\n// 1) Basic Markdown -> Slack mrkdwn dönüşümleri\nlet mrkdwn = text\n  .replace(/^###\\s+/gm, \"*\")          // ### Title -> *Title\n  .replace(/^##\\s+/gm, \"*\")           // ## Title -> *Title\n  .replace(/^#\\s+/gm, \"*\")            // # Title -> *Title\n  .replace(/\\*\\*(.*?)\\*\\*/g, \"*$1*\"); // **bold** -> *bold*\n\n// 2) Slack block text limit: pratikte section.text ~3000 karakter\nconst chunkSize = 2900;\nconst chunks = [];\nfor (let i = 0; i < mrkdwn.length; i += chunkSize) {\n  chunks.push(mrkdwn.slice(i, i + chunkSize));\n}\n\n// 3) Blocks oluştur\nconst blocks = [];\nfor (const chunk of chunks) {\n  blocks.push({\n    type: \"section\",\n    text: { type: \"mrkdwn\", text: chunk }\n  });\n  blocks.push({ type: \"divider\" });\n}\n\n// Son divider'ı istemiyorsan kaldır\nif (blocks.length && blocks[blocks.length - 1].type === \"divider\") {\n  blocks.pop();\n}\n\nreturn [\n  {\n    json: {\n      slack: {\n        blocks\n      }\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        0
+      ],
+      "id": "ea3d27ee-8207-4dca-ad58-a41c0d365c6e",
+      "name": "Code in JavaScript2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get many issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get many issues": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "68a80429-bcca-4a8f-a831-34a79fab7e94",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "897a2171dab977974883bf655f28e9f1d4c356306fa1b8e375104cce97902ef2"
+  },
+  "id": "KUeNy1RD2SiAuv9T",
+  "tags": []
+}
