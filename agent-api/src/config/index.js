@@ -25,12 +25,40 @@ export const config = {
     },
   },
 
+  // Jira
+  jira: {
+    host: process.env.JIRA_HOST,
+    email: process.env.JIRA_EMAIL,
+    token: process.env.JIRA_TOKEN,
+  },
+
+  // Slack
+  slack: {
+    botToken: process.env.SLACK_BOT_TOKEN,
+    webhookUrl: process.env.SLACK_WEBHOOK_URL,
+    channelIds: (process.env.SLACK_CHANNEL_IDS || "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean),
+  },
+
+  // Email
+  email: {
+    provider: (process.env.EMAIL_PROVIDER || "exchange").toLowerCase(),
+    host: process.env.EMAIL_HOST,
+    user: process.env.EMAIL_USER,
+    password: process.env.EMAIL_PASSWORD,
+    port: Number(process.env.EMAIL_PORT || 993),
+    tls: String(process.env.EMAIL_TLS || "true").toLowerCase() === "true",
+  },
+
   // Code Context (Qdrant)
   codeContext: {
     enabled: String(process.env.ENABLE_CODE_CONTEXT || "false").toLowerCase() === "true",
     qdrantUrl: process.env.QDRANT_URL || "http://localhost:6333",
     collectionPrefix: process.env.CODE_COLLECTION_PREFIX || "code_v2_",
     embedModel: process.env.OPENAI_EMBED_MODEL || "text-embedding-3-small",
+    pathPrefix: process.env.INGEST_SUBDIR || null,
     repos: (process.env.REPOS || "")
       .split(",")
       .map((x) => x.trim())

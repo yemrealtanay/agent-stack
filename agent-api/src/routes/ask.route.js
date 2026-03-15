@@ -79,7 +79,7 @@ router.post("/", async (req, res, next) => {
         query: codeQuery,
         repo: config.codeContext.repos[0] || null,
         limit: 6,
-        pathPrefix: "iceberg/V2",
+        pathPrefix: config.codeContext.pathPrefix,
         minScore: 0.25,
       });
 

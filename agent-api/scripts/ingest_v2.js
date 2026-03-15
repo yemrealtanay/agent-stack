@@ -365,12 +365,18 @@ async function ingestRepositorySubdir(repoName) {
 /* --------------------------- run --------------------------- */
 
 async function run() {
-    // Sadece lifesycle-api istendi; env’de yanlışlıkla başka repo yazsa bile burada kısıtlıyoruz
-    const repo = "lifesycle-api";
-    if (!REPOS.includes(repo)) {
-        console.log(`REPOS içinde '${repo}' yok. Yine de zorla sadece '${repo}' işlenecek.`);
+    if (!REPOS.length) {
+        console.log("REPOS env var boş. İndekslenecek repo bulunamadı.");
+        console.log("Örnek: REPOS=my-repo,other-repo");
+        process.exit(0);
     }
-    await ingestRepositorySubdir(repo);
+
+    console.log(`\nIngest başlıyor: ${REPOS.length} repo — [${REPOS.join(", ")}]`);
+
+    for (const repo of REPOS) {
+        await ingestRepositorySubdir(repo);
+    }
+
     console.log("\nIngest tamamlandı.");
 }
 

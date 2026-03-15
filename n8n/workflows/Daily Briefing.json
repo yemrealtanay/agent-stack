@@ -1,0 +1,102 @@
+{
+  "name": "Daily Briefing",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [1, 2, 3, 4, 5],
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [0, 0],
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "http://agent_api:8787/todos/stats",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [208, 0],
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+      "name": "Get Todo Stats"
+    },
+    {
+      "parameters": {
+        "url": "http://agent_api:8787/pending/stats",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [416, 0],
+      "id": "c3d4e5f6-a7b8-9012-cdef-123456789012",
+      "name": "Get Pending Stats"
+    },
+    {
+      "parameters": {
+        "jsCode": "const todoStats = $('Get Todo Stats').first().json;\nconst pendingStats = $('Get Pending Stats').first().json;\n\nconst pending = todoStats.pending || 0;\nconst overdue = todoStats.overdue || 0;\nconst doneToday = todoStats.doneToday || 0;\nconst waitingActions = pendingStats.waiting || 0;\n\nconst parts = [];\nif (waitingActions > 0) parts.push(`⏳ *${waitingActions}* onay bekliyor`);\nif (overdue > 0) parts.push(`🔴 *${overdue}* gecikmiş iş`);\nif (pending > 0) parts.push(`📋 *${pending}* açık todo`);\nif (doneToday > 0) parts.push(`✅ *${doneToday}* bugün tamamlandı`);\n\nconst summary = parts.length ? parts.join(' | ') : '📋 Bugün için bekleyen iş yok';\nconst text = `☀️ Günaydın! ${summary}\\n<http://localhost:8788|→ Todo Paneli aç>`;\n\nreturn [{ json: { text } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [624, 0],
+      "id": "d4e5f6a7-b8c9-0123-defa-234567890123",
+      "name": "Format Message"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "SLACK_WEBHOOK_URL",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [832, 0],
+      "id": "e5f6a7b8-c9d0-1234-efab-345678901234",
+      "name": "Post to Slack"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [[{ "node": "Get Todo Stats", "type": "main", "index": 0 }]]
+    },
+    "Get Todo Stats": {
+      "main": [[{ "node": "Get Pending Stats", "type": "main", "index": 0 }]]
+    },
+    "Get Pending Stats": {
+      "main": [[{ "node": "Format Message", "type": "main", "index": 0 }]]
+    },
+    "Format Message": {
+      "main": [[{ "node": "Post to Slack", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "d1e2f3a4-b5c6-7890-d1e2-f3a4b5c67890",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "DailyBriefing001",
+  "tags": []
+}

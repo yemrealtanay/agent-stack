@@ -13,6 +13,11 @@ import { errorHandler, notFoundHandler } from "./middleware/error.middleware.js"
 import healthRoute from "./routes/health.route.js";
 import codeRoute from "./routes/code.route.js";
 import askRoute from "./routes/ask.route.js";
+import todosRoute from "./routes/todos.route.js";
+import pendingRoute from "./routes/pending.route.js";
+import mcpRoute from "./routes/mcp.route.js";
+import emailsRoute from "./routes/emails.route.js";
+import slackRoute from "./routes/slack.route.js";
 
 /**
  * Create and configure Express app
@@ -28,12 +33,24 @@ export function createApp() {
   const app = express();
 
   // Middleware
+  app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Content-Type");
+    if (req.method === "OPTIONS") return res.sendStatus(200);
+    next();
+  });
   app.use(express.json({ limit: "5mb" }));
 
   // Routes
   app.use("/health", healthRoute);
   app.use("/code", codeRoute);
   app.use("/ask", askRoute);
+  app.use("/todos", todosRoute);
+  app.use("/pending", pendingRoute);
+  app.use("/mcp", mcpRoute);
+  app.use("/emails", emailsRoute);
+  app.use("/slack", slackRoute);
 
   // Error handling
   app.use(notFoundHandler);
@@ -55,6 +72,7 @@ export function startServer(app) {
     console.log(`   Model: ${provider === "openai" ? openai.model : ollama.model}`);
     console.log(`   DRY_RUN: ${config.dryRun}`);
     console.log(`   Code Context: ${config.codeContext.enabled}`);
+    console.log(`   MCP endpoint: http://localhost:${port}/mcp`);
 
     if (config.codeContext.enabled) {
       console.log(`   Qdrant URL: ${config.codeContext.qdrantUrl}`);

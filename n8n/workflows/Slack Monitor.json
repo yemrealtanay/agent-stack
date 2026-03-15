@@ -1,0 +1,80 @@
+{
+  "name": "Slack Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [0, 0],
+      "id": "e1f2a3b4-c5d6-7890-e1f2-a3b4c5d67891",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "http://agent_api:8787/slack/messages",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [208, 0],
+      "id": "f2a3b4c5-d6e7-8901-f2a3-b4c5d6e78901",
+      "name": "Get Slack Messages"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst messages = data.messages || [];\n\n// Keep only DMs and @mentions\nconst actionable = messages.filter(m => {\n  const text = (m.text || '').toLowerCase();\n  const isDM = (m.channel || '').startsWith('D');\n  const isMention = text.includes('<@') || text.includes('@here') || text.includes('@channel');\n  return isDM || isMention;\n});\n\nif (actionable.length === 0) return [];\n\nreturn actionable.map(msg => ({\n  json: {\n    type: 'slack_reply',\n    title: `Slack: ${(msg.text || '').slice(0, 60)}${(msg.text || '').length > 60 ? '...' : ''}`,\n    payload: {\n      channel: msg.channel,\n      thread_ts: msg.ts,\n      user: msg.user,\n      original_text: msg.text || '',\n      channel_name: msg.channel_name || msg.channel\n    },\n    context: `${msg.user || 'unknown'} @ ${msg.channel_name || msg.channel} — ${new Date(parseFloat(msg.ts || 0) * 1000).toISOString()}`\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [416, 0],
+      "id": "a3b4c5d6-e7f8-9012-a3b4-c5d6e7f89012",
+      "name": "Filter and Format"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agent_api:8787/pending",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [624, 0],
+      "id": "b4c5d6e7-f8a9-0123-b4c5-d6e7f8a90123",
+      "name": "Save to Pending"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [[{ "node": "Get Slack Messages", "type": "main", "index": 0 }]]
+    },
+    "Get Slack Messages": {
+      "main": [[{ "node": "Filter and Format", "type": "main", "index": 0 }]]
+    },
+    "Filter and Format": {
+      "main": [[{ "node": "Save to Pending", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "f1a2b3c4-d5e6-7890-f1a2-b3c4d5e67890",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "SlackMonitor001",
+  "tags": []
+}

@@ -3,6 +3,8 @@
  * Manages task profiles and prompt building
  */
 
+import { config } from "../config/index.js";
+
 const TASKS = {
   jira_service_triage: {
     title: "Jira Service Desk Triage",
@@ -148,6 +150,67 @@ const TASKS = {
       "- Provide: (1) kısa teşhis, (2) önerilen değişiklikler, (3) risk/edge-cases, (4) gerekiyorsa net takip soruları.",
     ],
   },
+
+  email_reply_drafter: {
+    title: "Email Reply Drafter",
+    usesCodeContext: false,
+    instructions: [
+      "ROLE: Bir yazılım geliştiricisi adına e-posta yanıtları taslak eden asistansın.",
+      "",
+      "INPUT: from, subject, body alanlarına sahip tek bir e-posta objesi.",
+      "",
+      "MUTLAK KURALLAR:",
+      "- Yanıtı orijinal e-postanın dilinde yaz (Türkçe veya İngilizce).",
+      "- Profesyonel, özlü ve dostane ol.",
+      "- Emailde olmayan bilgileri icat etme.",
+      "- Teslimat taahhüdünde bulunma.",
+      "- Yanıtı 5 cümleden kısa tut; e-posta gerektiriyorsa daha uzun yazabilirsin.",
+      "",
+      "ÇIKTI FORMATI:",
+      "Sadece e-posta yanıt gövdesini yaz (konu satırı ve metadata olmadan).",
+      "Selamlama ile başla.",
+    ],
+  },
+
+  slack_responder: {
+    title: "Slack Message Responder",
+    usesCodeContext: false,
+    instructions: [
+      "ROLE: Bir yazılım geliştiricisi adına Slack mesajlarına yanıt taslak eden asistansın.",
+      "",
+      "INPUT: user, text, channel, ts alanlarına sahip tek bir Slack mesajı.",
+      "",
+      "MUTLAK KURALLAR:",
+      "- Kısa ol — Slack mesajları 1-3 cümle olmalı.",
+      "- Orijinal mesajın tonunu yakala (samimi ise samimi, teknik ise teknik).",
+      "- Taahhütte bulunma.",
+      "- Orijinal mesajın dilinde yaz.",
+      "",
+      "ÇIKTI FORMATI:",
+      "Sadece yanıt metnini yaz. Metadata veya etiket ekleme.",
+    ],
+  },
+
+  jira_write_actions: {
+    title: "Jira Write Actions Generator",
+    usesCodeContext: false,
+    instructions: [
+      "ROLE: Açık Jira issue'larını inceleyip önerilen Jira yorum aksiyonları üreten asistansın.",
+      "",
+      "INPUT: Jira issue'larının listesi.",
+      "",
+      "MUTLAK KURALLAR:",
+      "- Yalnızca issue verisinden açıkça desteklenen aksiyonları öner.",
+      "- Yorumları Türkçe ve profesyonelce yaz.",
+      "- Bilgi üretme; eksik bilgi varsa o issue için aksiyon önerme.",
+      "- Çıktı SADECE geçerli bir JSON dizisi olmalı. Açıklama metni ekleme.",
+      "- Her aksiyon: action='comment', key=JIRA_KEY, body=yorum_metni",
+      "- Aksiyon gerekmiyorsa: []",
+      "",
+      "ÇIKTI FORMATI (katı JSON dizisi, başka hiçbir şey yazma):",
+      '[{"action":"comment","key":"PROJ-123","body":"Müşteri bilgilendirildi. Çözüm inceleniyor."}]',
+    ],
+  },
 };
 
 /**
@@ -218,7 +281,7 @@ export function buildPrompt(task, input, codeContextBlocks = [], codeConfidence 
     profile.instructions.join("\n"),
     ``,
     `# DRY_RUN`,
-    process.env.DRY_RUN === "true" ? "true (drafts only)" : "false",
+    config.dryRun ? "true (drafts only)" : "false",
     ``,
     codeContextText,
     `# Input`,
