@@ -1,57 +1,76 @@
 /**
  * MCP Route
- * Exposes the MCP server via SSE transport
+ * Exposes the MCP server via StreamableHTTP transport (MCP SDK 1.x)
  *
- * Claude Desktop connection:
- *   claude mcp add agent-stack --transport sse http://localhost:8787/mcp
+ * Claude Desktop connection (claude_desktop_config.json):
+ *   {
+ *     "mcpServers": {
+ *       "agent-stack": {
+ *         "command": "npx",
+ *         "args": ["-y", "mcp-remote", "http://localhost:8787/mcp"]
+ *       }
+ *     }
+ *   }
  */
 
+import { randomUUID } from "crypto";
 import express from "express";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMcpServer } from "../services/mcp.service.js";
 
 const router = express.Router();
 
-// One MCP server instance shared across connections
-const mcpServer = createMcpServer();
-
-// Active SSE transports (keyed by session ID)
-const transports = new Map();
+// Active sessions: sessionId → transport
+const sessions = new Map();
 
 /**
- * GET /mcp — establishes SSE connection
- * Claude Desktop connects here and receives a stream of MCP messages
+ * POST /mcp — initialize new session or handle existing session request
  */
-router.get("/", async (req, res) => {
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+router.post("/", async (req, res) => {
+  const sessionId = req.headers["mcp-session-id"];
 
-  const transport = new SSEServerTransport("/mcp/message", res);
-  const sessionId = transport.sessionId;
+  // Reuse existing session
+  if (sessionId && sessions.has(sessionId)) {
+    const transport = sessions.get(sessionId);
+    await transport.handleRequest(req, res, req.body);
+    return;
+  }
 
-  transports.set(sessionId, transport);
-
-  req.on("close", () => {
-    transports.delete(sessionId);
+  // New session — create transport + server
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => randomUUID(),
+    onsessioninitialized: (id) => {
+      sessions.set(id, transport);
+      transport.onclose = () => sessions.delete(id);
+    },
   });
 
-  await mcpServer.connect(transport);
+  const server = createMcpServer();
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
 });
 
 /**
- * POST /mcp/message — receives messages from Claude Desktop
+ * GET /mcp — SSE stream for server-initiated messages (existing session)
  */
-router.post("/message", async (req, res) => {
-  const sessionId = req.query.sessionId;
-  const transport = transports.get(sessionId);
-
-  if (!transport) {
-    return res.status(404).json({ error: "Session not found" });
+router.get("/", async (req, res) => {
+  const sessionId = req.headers["mcp-session-id"];
+  if (!sessionId || !sessions.has(sessionId)) {
+    return res.status(400).json({ error: "Invalid or missing session ID" });
   }
+  await sessions.get(sessionId).handleRequest(req, res);
+});
 
-  await transport.handlePostMessage(req, res);
+/**
+ * DELETE /mcp — clean up session
+ */
+router.delete("/", async (req, res) => {
+  const sessionId = req.headers["mcp-session-id"];
+  if (sessionId && sessions.has(sessionId)) {
+    await sessions.get(sessionId).close();
+    sessions.delete(sessionId);
+  }
+  res.status(204).end();
 });
 
 export default router;

@@ -46,7 +46,7 @@ export async function getIssues(jql, { maxResults = 50, fields } = {}) {
     "assignee", "reporter", "labels", "issuetype", "created", "updated",
   ];
 
-  const data = await jiraFetch("/search", {
+  const data = await jiraFetch("/search/jql", {
     method: "POST",
     body: JSON.stringify({
       jql,
